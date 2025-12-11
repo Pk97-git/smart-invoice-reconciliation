@@ -1,0 +1,107 @@
+version: '3.8'
+
+services:
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "3005:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8001/api
+    depends_on:
+      - backend
+    networks:
+      - s3ra-network
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "8001:8000"
+    environment:
+      - DATABASE_URL=postgresql://user:password@db:5432/s3ra
+      - REDIS_URL=redis://redis:6379/0
+      - GOOGLE_API_KEY=${GOOGLE_API_KEY}
+      - GROQ_API_KEY=${GROQ_API_KEY}
+    volumes:
+      - ./backend:/app
+      - ./data/sharepoint_mock:/app/sharepoint_mock
+      - ./data/Invoice:/app/data/Invoice
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    networks:
+      - s3ra-network
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: celery -A celery_app worker --loglevel=info
+    environment:
+      - DATABASE_URL=postgresql://user:password@db:5432/s3ra
+      - REDIS_URL=redis://redis:6379/0
+      - GOOGLE_API_KEY=${GOOGLE_API_KEY}
+    volumes:
+      - ./backend:/app
+      - ./data/Invoice:/app/data/Invoice
+    depends_on:
+      - backend
+      - redis
+    networks:
+      - s3ra-network
+
+  watcher:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: python sharepoint_watcher.py
+    environment:
+      - DATABASE_URL=postgresql://user:password@db:5432/s3ra
+      - REDIS_URL=redis://redis:6379/0
+      - GOOGLE_API_KEY=${GOOGLE_API_KEY}
+    volumes:
+      - ./backend:/app
+      - ./data/sharepoint_mock:/app/sharepoint_mock
+    depends_on:
+      - backend
+      - redis
+      - db
+    networks:
+      - s3ra-network
+
+  db:
+    image: postgres:15-alpine
+    environment:
+      - POSTGRES_USER=user
+      - POSTGRES_PASSWORD=password
+      - POSTGRES_DB=s3ra
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U user -d s3ra" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - s3ra-network
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    networks:
+      - s3ra-network
+
+networks:
+  s3ra-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
